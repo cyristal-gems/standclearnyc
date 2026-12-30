@@ -108,3 +108,45 @@ The map includes an approximate original terminal-to-terminal tram overlay, inde
 The tram popup now polls `/api/live/tram` every 30 seconds for scheduled departures from Roosevelt Island Transit. The upstream `isRealtime=false` records are displayed only as timetable estimates, never live tracking. Both directions show Eastern Time; responses marked stale or older than five minutes are rejected. Missing times remain unavailable.
 
 Transit verdicts evaluate active subway disruption reports and fresh train arrivals. They do not calculate walking routes or compare journey times; no walking-router configuration is required.
+
+
+## Troubleshooting scheduled ridership failures
+
+The ingestion CLI reports the database exception type, PostgreSQL SQLSTATE when
+available, and a fixed diagnostic hint. It intentionally omits raw driver text,
+SQL and bound parameters, which can contain private data. Check provider logs
+when the diagnostic is unavailable or inconclusive.
+
+If the diagnostic reports a storage limit, inspect database storage in the provider
+console. The `--days` option controls extraction and correction windows; it does
+not remove older rows. Historical records accumulate across runs. Reducing
+`--days` does not reclaim storage. Choose additional capacity or an explicitly
+reviewed retention policy before removing any historical data. See
+[Neon storage guidance](https://neon.com/docs/introduction/reduce-storage).
+
+After publishing a diagnostic change, start a new run with **Run workflow** on
+**Refresh official MTA data**. Re-running an old failed job uses its original
+commit and will not pick up the new diagnostic code.
+
+
+## Free-plan rolling ridership history
+
+The scheduled ridership workflow retains the latest 30 **stored source dates**.
+It runs maintenance before ingestion to reclaim capacity, then again afterward
+to enforce the window as new source dates arrive. The cutoff is relative to the
+newest stored source date, not today's date, so source publication delays do not
+empty the database. Live transit feeds are independent of this retention policy.
+
+Preview locally with `python -m etl.jobs.retention --days 30`. Only the explicit
+`--apply` flag deletes older records. The scheduled workflow includes this flag.
+After removal, the job vacuums the ridership table, using full compaction above
+700 MiB, refreshes hourly profiles, and updates the retained row count. Full
+compaction briefly blocks ridership table reads and writes. Cleanup commits
+before compaction, so a failed compaction can be retried. The session holds the
+same advisory lock used by ingestion throughout maintenance.
+
+This permanently removes older raw history from this database. Longer dashboard
+windows can return only the available retained dates. The official source remains
+external; restoring older records would require a deliberate separate import and
+sufficient storage. Monitor usage after enabling the policy; 30 days is a chosen
+window, not a guarantee against future source growth or additional tables.

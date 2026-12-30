@@ -7,6 +7,7 @@ from decimal import Decimal
 import httpx
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import DBAPIError
 from etl.validation import Station
 
 STATIONS="5f5g-n3cz"
@@ -22,6 +23,34 @@ class Rider(BaseModel):
     # The official source includes signed transfer values; preserve them verbatim.
     transfers:Decimal
     transit_mode:str
+
+def failure_summary(error:Exception)->str:
+    """Report actionable database diagnostics without SQL, parameters or credentials."""
+    if not isinstance(error,DBAPIError):
+        return str(error) if isinstance(error,ValueError) else type(error).__name__
+    original=error.orig
+    code=getattr(original,"sqlstate",None) or getattr(original,"pgcode",None)
+    # Only a PostgreSQL SQLSTATE may enter logs, never arbitrary driver text.
+    import re
+    code=code if isinstance(code,str) and re.fullmatch(r"[0-9A-Z]{5}",code) else None
+    message=str(original).lower()
+    if "project size limit" in message or "diskfull" in message or code=="53100":
+        hint="Database storage limit reached; check provider storage usage and capacity."
+    elif code=="53200":
+        hint="Database ran out of memory; check provider compute resources."
+    elif code=="53300":
+        hint="Database connection limit reached; check active connections and pool limits."
+    elif code=="53400":
+        hint="Database configuration limit exceeded; check provider resource limits."
+    elif (code and code.startswith("08")) or getattr(error,"connection_invalidated",False):
+        hint="Database connection interrupted; check provider availability and connection settings."
+    elif code=="57014":
+        hint="Database query canceled; check statement timeouts and provider logs."
+    elif code=="25006":
+        hint="Database is read-only; check provider status and database endpoint."
+    else:
+        hint="Check database provider logs for the underlying failure."
+    return f"{type(error).__name__} (SQLSTATE {code or 'unavailable'}): {hint}"
 
 def extract(client:httpx.Client,dataset:str,params:dict):
     for attempt in range(3):
@@ -117,7 +146,7 @@ if __name__=="__main__":
     try:
         run(args.days)
     except Exception as error:
-        message=str(error) if isinstance(error,ValueError) else type(error).__name__
+        message=failure_summary(error)
         log.error("Ingestion failed; rolled back: %s",message)
         try:
             url=os.environ["DATABASE_URL"].replace("postgres://","postgresql+psycopg://",1).replace("postgresql://","postgresql+psycopg://",1)

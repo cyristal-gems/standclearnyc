@@ -43,3 +43,33 @@ def test_signed_official_transfer_value_is_preserved():
     rider=Rider(station_complex_id="629",transit_timestamp="2026-09-01T19:00:00",payment_method="omny",fare_class_category="OMNY - Fair Fare",ridership="14.0",transfers="-1.0",transit_mode="subway")
     assert rider.transfers == -1
     assert rider.ridership == 14
+
+
+@pytest.mark.parametrize(("code", "message", "expected"), [
+    ("53100", "disk full", "storage limit reached"),
+    ("XX000", "could not extend file because project size limit has been exceeded", "storage limit reached"),
+    ("53200", "out of memory", "ran out of memory"),
+    ("53300", "too many connections", "connection limit reached"),
+    ("08006", "connection failed", "connection interrupted"),
+    ("57014", "statement timeout", "query canceled"),
+    (None, "unknown failure", "Check database provider logs"),
+])
+def test_database_failure_summary_is_actionable_and_private(code, message, expected):
+    from sqlalchemy.exc import OperationalError
+    from etl.jobs.ingest import failure_summary
+    original=Exception(message + " postgresql://secret-user:secret-password@private-host/db")
+    original.sqlstate=code
+    error=OperationalError("INSERT secret SQL", {"private": "secret-parameter"}, original)
+    result=failure_summary(error)
+    assert expected in result
+    assert f"SQLSTATE {code or 'unavailable'}" in result
+    assert "secret" not in result
+    assert "private-host" not in result
+
+
+def test_database_failure_summary_rejects_untrusted_sqlstate():
+    from sqlalchemy.exc import OperationalError
+    from etl.jobs.ingest import failure_summary
+    original=Exception("private error")
+    original.sqlstate="postgresql://secret-password@private-host/db"
+    assert "SQLSTATE unavailable" in failure_summary(OperationalError("SQL", {}, original))

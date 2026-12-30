@@ -18,4 +18,10 @@ jobs:
         with: {python-version: '3.12'}
       - run: pip install -r requirements.txt
       - run: alembic upgrade head
+      # Keep the latest 30 stored source days; ingestion also rereads recent corrections.
+      # Prune first so a full free-plan database can recover before new writes.
+      - name: Reclaim storage from older ridership
+        run: python -m etl.jobs.retention --days 30 --apply
       - run: python -m etl.jobs.ingest --days 30
+      - name: Keep the latest 30 source days after import
+        run: python -m etl.jobs.retention --days 30 --apply
